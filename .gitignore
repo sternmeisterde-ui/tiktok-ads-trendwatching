@@ -1,0 +1,5 @@
+.env
+trendwatcher.db
+__pycache__/
+*.pyc
+.DS_Store
