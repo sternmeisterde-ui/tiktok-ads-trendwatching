@@ -3,9 +3,12 @@ import streamlit as st
 import pandas as pd
 from collections import Counter
 
-# Streamlit Cloud injects secrets as env vars — pick up DATABASE_URL from there
-if "DATABASE_URL" in st.secrets:
-    os.environ["DATABASE_URL"] = st.secrets["DATABASE_URL"]
+# Streamlit Cloud injects secrets — pick up DATABASE_URL from there
+try:
+    if "DATABASE_URL" in st.secrets:
+        os.environ["DATABASE_URL"] = st.secrets["DATABASE_URL"]
+except Exception:
+    pass
 
 from db import get_ads, get_stats, get_industry_breakdown, get_objective_breakdown, init_db
 
@@ -61,7 +64,7 @@ view = st.sidebar.radio(
     ["🌍 All TikTok (Worldwide)", "🇩🇪 Germany", "🎓 EdTech Only"],
 )
 
-sort_by = st.sidebar.selectbox("Sort by", ["Likes", "CTR", "Duration"])
+sort_by = st.sidebar.selectbox("Sort by", ["Likes", "CTR", "Spend", "Duration"])
 limit = st.sidebar.slider("Show top N ads", 10, 200, 50)
 
 st.sidebar.markdown("---")
@@ -92,17 +95,18 @@ if not ads:
     st.stop()
 
 df = pd.DataFrame(ads)
-sort_col = {"Likes": "like_count", "CTR": "ctr", "Duration": "duration"}[sort_by]
+sort_col = {"Likes": "like_count", "CTR": "ctr", "Spend": "cost", "Duration": "duration"}[sort_by]
 df = df.sort_values(sort_col, ascending=False).reset_index(drop=True)
 
 # ── Header metrics ────────────────────────────────────────────────────────────
 st.title(f"{view}")
-col1, col2, col3, col4, col5 = st.columns(5)
+col1, col2, col3, col4, col5, col6 = st.columns(6)
 col1.metric("Total ads", len(df))
 col2.metric("Avg likes", f"{df['like_count'].mean():,.0f}")
 col3.metric("Avg CTR", f"{df['ctr'].mean():.2f}%")
 col4.metric("Avg duration", f"{df['duration'].mean():.1f}s")
-col5.metric("EdTech ads", int(df["is_edtech"].sum()))
+col5.metric("High spend (lvl 2+)", int((df["cost"] >= 2).sum()))
+col6.metric("EdTech ads", int(df["is_edtech"].sum()))
 
 st.markdown("---")
 
@@ -116,7 +120,9 @@ with tab1:
         title = ad["ad_title"] or "No title"
         edtech_badge = " 🎓" if ad["is_edtech"] else ""
 
-        with st.expander(f"#{rank} {brand}{edtech_badge} — {ad['like_count']:,} likes | CTR {ad['ctr']:.2f}%"):
+        spend_icon = "💰" * max(1, int(ad["cost"])) if ad["cost"] else ""
+        with st.expander(f"#{rank} {brand}{edtech_badge} — {ad['like_count']:,} likes | CTR {ad['ctr']:.2f}% | {spend_icon} Spend lvl {int(ad['cost'])}"):
+
             c1, c2 = st.columns([1, 2])
             with c1:
                 if ad["video_cover"]:
@@ -128,7 +134,8 @@ with tab1:
                 st.markdown(f"**Title:** {title[:120]}")
                 st.markdown(
                     f"❤️ {ad['like_count']:,} &nbsp; 💬 {ad['comment_count']:,} &nbsp; "
-                    f"↗️ {ad['share_count']:,} &nbsp; CTR {ad['ctr']:.2f}%"
+                    f"↗️ {ad['share_count']:,} &nbsp; CTR {ad['ctr']:.2f}% &nbsp; "
+                    f"{'💰' * max(1, int(ad['cost']))} Spend lvl {int(ad['cost'])}"
                 )
                 st.markdown(
                     f"🏭 {friendly_industry(ad['industry_key'])} &nbsp;·&nbsp; "
@@ -156,11 +163,19 @@ with tab2:
         dur_df = dur_bins.value_counts().sort_index()
         st.bar_chart(dur_df)
 
-    st.subheader("Engagement by CTR range")
-    ctr_bins = pd.cut(df["ctr"], bins=[-1, 0.5, 1, 2, 5, 100],
-                      labels=["<0.5%", "0.5-1%", "1-2%", "2-5%", "5%+"])
-    ctr_df = ctr_bins.value_counts().sort_index()
-    st.bar_chart(ctr_df)
+    col_l2, col_r2 = st.columns(2)
+    with col_l2:
+        st.subheader("Spend level distribution")
+        spend_df = df["cost"].value_counts().sort_index()
+        spend_df.index = [f"Level {i} {'💰' * max(1, int(i))}" for i in spend_df.index]
+        st.bar_chart(spend_df)
+
+    with col_r2:
+        st.subheader("Engagement by CTR range")
+        ctr_bins = pd.cut(df["ctr"], bins=[-1, 0.5, 1, 2, 5, 100],
+                          labels=["<0.5%", "0.5-1%", "1-2%", "2-5%", "5%+"])
+        ctr_df = ctr_bins.value_counts().sort_index()
+        st.bar_chart(ctr_df)
 
 with tab3:
     st.subheader("Industry breakdown")
@@ -168,15 +183,16 @@ with tab3:
         count=("id", "size"),
         avg_likes=("like_count", "mean"),
         avg_ctr=("ctr", "mean"),
+        avg_spend=("cost", "mean"),
     ).reset_index()
     ind_df["industry"] = ind_df["industry_key"].map(friendly_industry)
     ind_df = ind_df.sort_values("count", ascending=False)
 
     st.dataframe(
-        ind_df[["industry", "count", "avg_likes", "avg_ctr"]].rename(columns={
+        ind_df[["industry", "count", "avg_likes", "avg_ctr", "avg_spend"]].rename(columns={
             "industry": "Industry", "count": "# Ads",
-            "avg_likes": "Avg Likes", "avg_ctr": "Avg CTR %"
-        }).style.format({"Avg Likes": "{:.0f}", "Avg CTR %": "{:.2f}"}),
+            "avg_likes": "Avg Likes", "avg_ctr": "Avg CTR %", "avg_spend": "Avg Spend Lvl",
+        }).style.format({"Avg Likes": "{:.0f}", "Avg CTR %": "{:.2f}", "Avg Spend Lvl": "{:.1f}"}),
         use_container_width=True,
         hide_index=True,
     )
